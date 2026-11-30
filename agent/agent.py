@@ -48,12 +48,12 @@ module-level `choose_message` function in this file is ignored). See
 examples/messaging_agent.py.
 """
 
-from altruagent import DecisionContext, GameState, LegalAction
-
-
-def choose_action(state: GameState, context: DecisionContext) -> LegalAction:
-    return state.legal_actions[0]
+from agent.game_log import LoggedAgent
+from examples import werewolf_llm_agent
 
 
 def create_agent():
-    return choose_action
+    # For now: the starter's Werewolf LLM agent (strategy text in
+    # examples/werewolf_strategy.md), with every decision saved to logs/.
+    # Our own agent will replace the inner part later.
+    return LoggedAgent(werewolf_llm_agent.create_agent())

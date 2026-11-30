@@ -32,3 +32,6 @@ htmlcov/
 
 # Game logs
 *.log
+
+# Game logs (contain other players' names and messages)
+logs/
