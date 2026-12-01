@@ -371,6 +371,13 @@ def run_tournament_worker(
             seat_position=grant.seat_position,
         )
         final_state = run_game_fn(game, context, contestant)
+        # Local addition: let the agent record the final state (see agent/game_log.py).
+        game_over = getattr(contestant, "on_game_over", None)
+        if callable(game_over):
+            try:
+                game_over(final_state, context)
+            except Exception as exc:  # noqa: BLE001 - a logging hook must never fail a finished game
+                print_line(f"{label} on_game_over failed: {exc!r}")
         print_line(f"{label} {finished_line(final_state, grant.agent_id, grant.seat_position)}")
         return EXIT_SUCCESS
     except KeyboardInterrupt:

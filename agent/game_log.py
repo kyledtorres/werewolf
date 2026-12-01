@@ -14,6 +14,7 @@ messages and should stay on this machine.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,8 @@ class LoggedAgent:
         self._inner = inner
 
     def _write(self, kind: str, state: Any, context: Any, decision: Any, seconds: float) -> None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):  # don't fill logs/ while the test suite runs
+            return
         try:
             LOG_DIR.mkdir(exist_ok=True)
             seat = getattr(context, "seat_position", None)
@@ -70,6 +73,14 @@ class LoggedAgent:
         decision = inner(state, context) if inner else TERMINATE_MESSAGING
         self._write("message", state, context, decision, time.monotonic() - start)
         return decision
+
+    def on_game_over(self, final_state: Any, context: Any) -> None:
+        """Called once by the worker when the game ends (even if we died earlier)."""
+        record_state = dict(getattr(final_state, "raw", None) or {})
+        record_state["final_result"] = getattr(final_state, "final_result", None)
+        record_state["returns"] = getattr(final_state, "returns", None)
+        holder = type("S", (), {"raw": record_state})()
+        self._write("game_over", holder, context, None, 0.0)
 
     def __getattr__(self, name: str) -> Any:  # pass anything else through to the wrapped agent
         return getattr(self._inner, name)
