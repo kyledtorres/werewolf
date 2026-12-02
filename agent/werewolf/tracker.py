@@ -77,7 +77,7 @@ class GameTracker:
     suspicions: dict[int, Suspicion] = field(default_factory=dict)
     planned_target: int | None = None  # latest seat we said we'd kill (wolf) / check (seer)
     my_chats_per_day: dict[int, int] = field(default_factory=dict)
-    my_private_per_day: dict[int, int] = field(default_factory=dict)
+    my_private_to: dict[int, set[int]] = field(default_factory=dict)  # day -> allies we messaged privately
     my_votes: dict[int, int | None] = field(default_factory=dict)
 
     # ------------------------------------------------------------------ update
@@ -170,6 +170,11 @@ class GameTracker:
     @property
     def living_allies(self) -> list[int]:
         return [s for s in self.allies if s in self.alive]
+
+    def allies_not_messaged(self, day: int | None) -> list[int]:
+        """Living allies we haven't sent a private message to today."""
+        done = self.my_private_to.get(day, set())
+        return [s for s in self.living_allies if s not in done]
 
     @property
     def known_living_wolves(self) -> list[int]:

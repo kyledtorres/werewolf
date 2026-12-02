@@ -10,5 +10,7 @@ When to reveal (claim) you are the seer:
 - It is a CRITICAL day (see brief), or you are about to be voted out: claim and share everything; results that die with you are worth nothing.
 - Otherwise (only villager results, no fake claim): you may stay hidden to survive and keep checking, but steer the discussion away from players you cleared and toward unchecked suspects.
 
+At a 12-player table (3 wolves): one wolf result is valuable but doesn't end the game, and you will likely be killed the night you claim. Still claim as soon as you find a wolf. Every villager you have cleared becomes a trusted voter, so list all your results. Ask cleared players to lead the vote after you are gone.
+
 When you claim, be concrete: "I am the seer. N1: Player3 villager. N2: Player5 WOLF. Vote Player5."
 Always vote for a known living wolf.

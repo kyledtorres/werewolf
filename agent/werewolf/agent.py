@@ -10,7 +10,6 @@ Division of labour
 
 Hard rules applied in code (they are never worse than the alternative):
 - Villagers and the seer never abstain (abstaining only helps the wolves).
-- A wolf never votes for a fellow wolf.
 - The seer votes for a checked wolf when one is alive.
 - The seer does not re-check someone already checked.
 """
@@ -111,8 +110,6 @@ class WerewolfAgent:
         if t.sub_phase == "day_vote":
             if t.role in ("villager", "seer"):
                 out = [a for a in out if a.label != "Abstain"]
-            if t.role == "wolf":
-                out = [a for a in out if a.label == "Abstain" or int(a.action_id) not in t.allies]
             if t.role == "seer" and t.known_living_wolves:
                 known = [a for a in out if a.label != "Abstain" and int(a.action_id) in t.known_living_wolves]
                 out = known or out
@@ -128,11 +125,14 @@ class WerewolfAgent:
             extra = []
             ally_pick = t.ally_suggested_target()
             if ally_pick is not None:
-                extra.append(f"Your ally privately suggested Player{ally_pick} today.")
+                extra.append(f"Your fellow wolves' latest private suggestion: Player{ally_pick}.")
             if t.planned_target is not None and t.planned_target in t.alive:
                 extra.append(f"You planned/suggested Player{t.planned_target}.")
             if t.living_allies:
-                extra.append("If you and your ally pick different targets, the LOWER seat number dies.")
+                extra.append(
+                    "The most-named target dies; any tie goes to the LOWEST seat number among the tied targets, "
+                    "so pick the agreed target, not a new idea."
+                )
             what = "Choose tonight's kill. " + " ".join(extra)
         elif t.sub_phase == "night_seer":
             what = "Choose who to investigate tonight."
@@ -142,8 +142,13 @@ class WerewolfAgent:
                 what += (
                     " Before choosing, check the LAST few messages for where the table is heading, and whether "
                     "anyone has made an uncontested seer claim (never vote against one). Imagine your vote shown "
-                    "next to everyone else's: does it make you look like a wolf?"
+                    "next to everyone else's: does it make you look like a wolf? If the table is clearly about to "
+                    "eliminate one of your fellow wolves anyway, voting WITH the table on them is usually your best "
+                    "move; never cast the vote for their accuser."
                 )
+                doomed = [s for s in t.living_allies if s in {int(a.action_id) for a in choices if a.label != "Abstain"}]
+                if doomed:
+                    what += f" (Your fellow wolves among the options: {', '.join(f'Player{s}' for s in doomed)}.)"
                 same = [
                     v.day for v in t.vote_history
                     if any(v.votes.get(t.me) is not None and v.votes.get(t.me) == v.votes.get(a) for a in t.allies)
@@ -151,7 +156,7 @@ class WerewolfAgent:
                 if same:
                     days = ", ".join(str(d) for d in same)
                     what += (
-                        f" You and your ally voted for the same player on day(s) {days}. Doing it again links "
+                        f" You and a fellow wolf voted for the same player on day(s) {days}. Doing it again links "
                         "you, so only do it if it decides the outcome."
                     )
         return f"{what}\nOptions (answer with the id):\n{options}"
@@ -159,7 +164,7 @@ class WerewolfAgent:
     def _fallback_action(self, choices: list[LegalAction]) -> LegalAction:
         """Most-suspected seat from memory, else a random non-abstain option."""
         t = self.t
-        seats = [a for a in choices if a.label != "Abstain"]
+        seats = [a for a in choices if a.label != "Abstain" and int(a.action_id) not in t.allies]
         pool = seats or choices
         if t.role != "wolf" and t.suspicions and seats:
             best = max(seats, key=lambda a: t.suspicions.get(int(a.action_id), Suspicion(0.0, "")).wolf_probability)
@@ -208,7 +213,7 @@ class WerewolfAgent:
             content = " ".join(answer["content"].split()[:WORD_LIMIT])
             t.my_chats_per_day[day] = sent + 1
             if recipient is not None:
-                t.my_private_per_day[day] = t.my_private_per_day.get(day, 0) + 1
+                t.my_private_to.setdefault(day, set()).add(recipient)
             self._log(f"[werewolf] say{' to Player' + str(recipient) if recipient is not None else ''}: {content}")
             return SendMessage(content, [recipient] if recipient is not None else None)
 
@@ -228,10 +233,13 @@ class WerewolfAgent:
             "point and nothing new needs an answer. `planned_target`: who you intend to kill (wolf) or check "
             "(seer) tonight, else 'none'."
         )
-        if t.role == "wolf" and t.living_allies and not t.my_private_per_day.get(t.day):
+        pending = t.allies_not_messaged(t.day) if t.role == "wolf" else []
+        if pending:
+            names = ", ".join(f"Player{s}" for s in pending)
             task += (
-                " You have not yet messaged your ally privately today: do that early (recipient = your ally) "
-                "with tonight's kill target and whether you two should vote together today or split."
+                f" You have not yet messaged {names} privately today. A private message reaches ONE seat, so "
+                "send one to each fellow wolf early, with tonight's kill target and whether to vote together "
+                "today or split."
             )
         schema = {
             "type": "object",
@@ -255,18 +263,19 @@ class WerewolfAgent:
         return self._ask(task, "werewolf_message", schema, valid)
 
     def _wolf_plan_message(self, day: int | None):
-        """Make sure a wolf tells its ally tonight's target at least once per day."""
+        """Make sure a wolf tells each fellow wolf tonight's target at least once per day."""
         t = self.t
-        if t.role != "wolf" or not t.living_allies or t.my_private_per_day.get(day):
+        pending = t.allies_not_messaged(day) if t.role == "wolf" else []
+        if not pending:
             return None
         target = t.planned_target
         if target is None or target not in t.alive or target in t.allies:
             return None
         if t.my_chats_per_day.get(day, 0) >= MAX_CHATS_PER_DAY:
             return None
-        ally = t.living_allies[0]
+        ally = pending[0]
         t.my_chats_per_day[day] = t.my_chats_per_day.get(day, 0) + 1
-        t.my_private_per_day[day] = 1
+        t.my_private_to.setdefault(day, set()).add(ally)
         return SendMessage(f"Tonight let's kill Player{target}.", [ally])
 
     def _terminate(self, day: int | None):
