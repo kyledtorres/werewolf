@@ -17,13 +17,14 @@ Hard rules applied in code (they are never worse than the alternative):
 from __future__ import annotations
 
 import random
+import re
 import time
 from pathlib import Path
 from typing import Any
 
 from altruagent import TERMINATE_MESSAGING, DecisionContext, GameState, LegalAction, SendMessage
 
-from agent.werewolf.brief import build_brief
+from agent.werewolf.brief import build_log, build_state
 from agent.werewolf.tracker import GameTracker, Suspicion
 
 PROMPT_DIR = Path(__file__).with_name("prompts")
@@ -60,6 +61,59 @@ def _suspicion_schema() -> dict:
     }
 
 
+
+# ONE fixed schema for every decision (votes, kills, checks and chat). Any change to the
+# schema between calls invalidates the whole prompt cache, so it never varies: no enums
+# of legal options (they are listed in the task text and checked in code instead).
+DECISION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "suspicions": _suspicion_schema(),
+        "notes": {"type": "string"},
+        "choice": {"type": "string"},
+        "action": {"type": "string"},
+        "recipient": {"type": "string"},
+        "content": {"type": "string"},
+        "planned_target": {"type": "string"},
+    },
+    "required": ["suspicions", "notes", "choice", "action", "recipient", "content", "planned_target"],
+    "additionalProperties": False,
+}
+
+
+
+def _fit_words(text: str, limit: int) -> str:
+    """Keep a chat message within the word limit without cutting mid-sentence.
+
+    If it's too long, end at the last complete sentence that fits. Only if no
+    sentence fits in a reasonable length is it cut mid-way, with an ellipsis.
+    """
+    words = text.split()
+    if len(words) <= limit:
+        return " ".join(words)
+    kept = words[:limit]
+    for i in range(len(kept) - 1, -1, -1):
+        if kept[i].endswith((".", "!", "?")) and i + 1 >= limit // 3:
+            return " ".join(kept[: i + 1])
+    return " ".join(kept[: limit - 1]) + "..."
+
+LOG_CHUNK_LINES = 10
+
+
+def _chunk_log(log: str) -> tuple[list[str], str]:
+    """Split the append-only game log into fixed 10-line chunks.
+
+    The cache only matches at content-block boundaries, so one ever-growing
+    block would never be re-read. Full chunks never change once complete; each
+    becomes its own block and the cache marker goes on the last full one.
+    The unfinished final chunk is returned separately and sent uncached.
+    """
+    lines = log.split("\n")
+    n_full = len(lines) // LOG_CHUNK_LINES
+    full = ["\n".join(lines[i * LOG_CHUNK_LINES:(i + 1) * LOG_CHUNK_LINES]) + "\n" for i in range(n_full)]
+    partial = "\n".join(lines[n_full * LOG_CHUNK_LINES:])
+    return full, partial
+
 class WerewolfAgent:
     def __init__(self, provider: Any, log=print) -> None:
         self._provider = provider
@@ -79,18 +133,10 @@ class WerewolfAgent:
         choices = self._filter_choices(legal)
         by_id = {a.action_id: a for a in choices}
 
-        task = self._task_text(choices)
-        schema = {
-            "type": "object",
-            "properties": {
-                "suspicions": _suspicion_schema(),
-                "notes": {"type": "string"},
-                "choice": {"type": "string", "enum": list(by_id)},
-            },
-            "required": ["suspicions", "notes", "choice"],
-            "additionalProperties": False,
-        }
-        answer = self._ask(task, "werewolf_action", schema, lambda a: a.get("choice") in by_id)
+        task = self._task_text(choices) + (
+            "\nFill `choice` with the id. Leave `action`, `recipient`, `content` and `planned_target` as empty strings."
+        )
+        answer = self._ask(task, lambda a: a.get("choice") in by_id)
         if answer:
             self._remember(answer)
             pick = by_id[answer["choice"]]
@@ -210,7 +256,7 @@ class WerewolfAgent:
 
         if answer.get("action") == "speak" and answer.get("content", "").strip():
             recipient = self._seat_or_none(answer.get("recipient"))
-            content = " ".join(answer["content"].split()[:WORD_LIMIT])
+            content = _fit_words(answer["content"], WORD_LIMIT)
             t.my_chats_per_day[day] = sent + 1
             if recipient is not None:
                 t.my_private_to.setdefault(day, set()).add(recipient)
@@ -232,7 +278,16 @@ class WerewolfAgent:
             "accusation or question aimed at you, or a call to unite on one vote. End when you've made your "
             "point and nothing new needs an answer. `planned_target`: who you intend to kill (wolf) or check "
             "(seer) tonight, else 'none'."
+            f"\nAllowed `recipient` values: {', '.join(recipients)} ('all' = public)."
+            f"\nAllowed `planned_target` values: {', '.join(targets)}."
         )
+        if t.role == "seer":
+            for seat, n in self._cleared_under_pressure():
+                task += (
+                    f"\nWARNING: {n} different players have named Player{seat} today, and you CLEARED Player{seat} "
+                    "as a villager. If the table is heading toward eliminating them, claim seer now (see your role "
+                    "instructions) rather than let a known villager be voted out."
+                )
         pending = t.allies_not_messaged(t.day) if t.role == "wolf" else []
         if pending:
             names = ", ".join(f"Player{s}" for s in pending)
@@ -241,26 +296,33 @@ class WerewolfAgent:
                 "send one to each fellow wolf early, with tonight's kill target and whether to vote together "
                 "today or split."
             )
-        schema = {
-            "type": "object",
-            "properties": {
-                "suspicions": _suspicion_schema(),
-                "notes": {"type": "string"},
-                "action": {"type": "string", "enum": ["speak", "end"]},
-                "recipient": {"type": "string", "enum": recipients},
-                "content": {"type": "string"},
-                "planned_target": {"type": "string", "enum": targets},
-            },
-            "required": ["suspicions", "notes", "action", "recipient", "content", "planned_target"],
-            "additionalProperties": False,
-        }
+        task += "\nSet `action` to 'speak' or 'end'. Leave `choice` as an empty string."
 
         def valid(a: dict) -> bool:
+            if a.get("action") not in ("speak", "end"):
+                return False
             if a.get("action") == "speak" and not a.get("content", "").strip():
                 return False
             return a.get("recipient") in recipients and a.get("planned_target") in targets
 
-        return self._ask(task, "werewolf_message", schema, valid)
+        return self._ask(task, valid)
+
+    def _cleared_under_pressure(self, threshold: int = 3) -> list[tuple[int, int]]:
+        """Seer: living players we cleared who are named by `threshold`+ different
+        other players in today's discussion (a likely pile-on)."""
+        t = self.t
+        out = []
+        for seat, result in sorted(t.seer_results.items()):
+            if result != "villager" or seat not in t.alive or seat == t.me:
+                continue
+            pattern = re.compile(rf"\bPlayer{seat}\b")
+            speakers = {
+                c.sender for c in t.messages_for_day(t.day)
+                if c.sender not in (t.me, seat) and not c.recipients and pattern.search(c.content)
+            }
+            if len(speakers) >= threshold:
+                out.append((seat, len(speakers)))
+        return out
 
     def _wolf_plan_message(self, day: int | None):
         """Make sure a wolf tells each fellow wolf tonight's target at least once per day."""
@@ -293,15 +355,30 @@ class WerewolfAgent:
 
     # ================================================================== model
 
-    def _ask(self, task: str, name: str, schema: dict, valid) -> dict | None:
-        messages = [
-            {"role": "system", "content": _load_prompt(self.t.role)},
-            {"role": "user", "content": build_brief(self.t) + "\n\n## Your task\n" + task},
-        ]
+    def _ask(self, task: str, valid) -> dict | None:
+        # Prompt caching: everything up to each cache_control marker must be byte-identical
+        # between calls. The rules (system) never change within a role; the game log only
+        # grows at the end. The changing state and the task go last, uncached. The schema
+        # must also stay fixed (changing it invalidates every cache entry), so valid choices
+        # are listed in the task text and checked in code.
+        cached = {"type": "ephemeral"}
+        system = [{"type": "text", "text": _load_prompt(self.t.role), "cache_control": cached}]
+        full_chunks, partial = _chunk_log(build_log(self.t))
+        log_blocks = [{"type": "text", "text": chunk} for chunk in full_chunks]
+        if log_blocks:
+            log_blocks[-1] = {**log_blocks[-1], "cache_control": cached}
+        tail = partial + "\n\n" + build_state(self.t) + "\n\n## Your task\n" + task
+        retry_note = ""
         for attempt in range(1, MAX_ATTEMPTS + 1):
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": [*log_blocks, {"type": "text", "text": tail + retry_note}]},
+            ]
             start = time.monotonic()
             try:
-                answer = self._provider.complete_structured(messages, name, schema, timeout=REQUEST_TIMEOUT_SECONDS)
+                answer = self._provider.complete_structured(
+                    messages, "werewolf_decision", DECISION_SCHEMA, timeout=REQUEST_TIMEOUT_SECONDS
+                )
             except Exception as exc:  # provider errors, timeouts, anything: retry once, then fall back
                 self._log(f"[werewolf] model call failed (attempt {attempt}): {exc}")
                 continue
@@ -309,6 +386,10 @@ class WerewolfAgent:
                 self._log(f"[werewolf] model answered in {time.monotonic() - start:.1f}s")
                 return answer
             self._log(f"[werewolf] invalid model answer (attempt {attempt})")
+            retry_note = (
+                "\n\nYour previous answer used a value that is not allowed. "
+                "Use exactly one of the allowed values listed in the task."
+            )
         return None
 
     def _remember(self, answer: dict) -> None:
