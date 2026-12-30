@@ -17,7 +17,7 @@ role-specific strategy prompts.
 - [How one decision works](#how-one-decision-works)
 - [Strategy](#strategy)
 - [Rules enforced in code](#rules-enforced-in-code)
-- [Cost: Sonnet plus prompt caching](#cost-sonnet-plus-prompt-caching)
+- [Cost](#cost)
 - [Configuration](#configuration)
 - [Logs and analysis](#logs-and-analysis)
 - [Tournament results](#tournament-results)
@@ -119,7 +119,7 @@ These never make play worse, so code enforces them instead of trusting the model
 
 ---
 
-## Cost: Sonnet plus prompt caching
+## Cost
 
 - **Model:** Claude Sonnet 5.5 at `medium` effort
 - **Prompt caching:** most of each prompt repeats from turn to turn, so it's cached and re-read at 5% of the
