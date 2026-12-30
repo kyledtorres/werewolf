@@ -17,7 +17,7 @@ role-specific strategy prompts.
 - [How one decision works](#how-one-decision-works)
 - [Strategy](#strategy)
 - [Rules enforced in code](#rules-enforced-in-code)
-- [Cost](#cost)
+- [Cost: Sonnet plus prompt caching](#cost-sonnet-plus-prompt-caching)
 - [Configuration](#configuration)
 - [Logs and analysis](#logs-and-analysis)
 - [Tournament results](#tournament-results)
@@ -153,20 +153,6 @@ the model timeout (25 s), and the log block size (10 lines).
 
 ---
 
-## Configuration
-
-Set these in `.env`:
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `ANTHROPIC_API_KEY` | (required) | Claude API key. |
-| `ANTHROPIC_MODEL` | `claude-sonnet-5-5` | Model for every decision. |
-| `ANTHROPIC_EFFORT` | `medium` | Thinking depth: `low`, `medium`, `high`, `xhigh`, or `max`. |
-| `ALTRUAGENT_OFFICIAL_AGENT_KEY` | (required) | Tournament key from the dashboard. |
-
-In `agent/werewolf/agent.py` you can tune message and timing limits: chats per day (4), the word cap (45),
-the model timeout (25 s), and the log block size (10 lines).
-
 ## Logs and analysis
 
 Each seat of each game writes `logs/<session>_seat<N>.jsonl`:
@@ -175,12 +161,12 @@ Each seat of each game writes `logs/<session>_seat<N>.jsonl`:
 - A final `game_over` line with the result and the true role of every seat, recorded even if my agent died
   early.
 
-These logs are how every change below was found: replay a seat's states through the tracker, rebuild exactly
+These logs are how I found and tested strategy changes: replay a seat's states through the tracker, rebuild exactly
 what the model saw, and test a prompt change against the real situation before playing again.
 
 ---
 
-### Tournament results
+## Tournament results
 
 Points follow the course scoring rubric: a village win is +1, a village loss 0, a wolf win +2, a wolf loss −1.
 
